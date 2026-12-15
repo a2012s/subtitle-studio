@@ -17,11 +17,16 @@
 - 密钥只写入本机 `UserDefaults`，不上传
 - 启动时环境自检随翻译后端切换：在线模式不再要求 Ollama
 - 环境缺失时，一键复制诊断信息给 WorkBuddy 自动配置
+- **运行日志可复制**：支持选中文字 ⌘C、右上角「复制日志」一键复制全部、右键复制单行
+- **翻译过程实时显示中文**：每批翻译完成后，日志按 `#编号 原文：…` / `#编号 中文：…` 成对输出，并标注本批范围（如 `译文 1-30/47`）
+- 单窗口运行，重复拖入/用 App 打开文件不会重复启动任务
 - 完成后可在 Finder 中直接定位字幕文件
 
 ## 效果边界
 
 根据整片实测，日语音频→中文字幕的端到端语义准确率约 **83–85%**。敬语、专有名词和时间轴建议人工抽查。
+
+**已处理的 Whisper 重复幻觉**：影片里出现长时间无对白或纯背景音乐时，Whisper 可能循环输出同一句字幕（实测出现过连续几百条「チャンネル登録をお願いいたします」）。现在识别阶段默认启用 **Silero VAD**（只识别有人声的片段）、`-mc 0`（不携带上文）与 `-sns`，翻译前还会把连续 4 条及以上完全相同的字幕合并为 1 条作为兜底（可用 `SUB_DEDUPE_MIN` 调整）。
 
 macOS 系统自带字幕只支持英语语音生成英文字幕，也不支持把日/韩语音直接翻成中文字幕，所以本项目走本地模型链路。
 
@@ -31,7 +36,9 @@ macOS 系统自带字幕只支持英语语音生成英文字幕，也不支持�
 - Xcode Command Line Tools
 - Homebrew
 - ffmpeg
-- whisper.cpp（提供 `whisper-cli`）
+- whisper.cpp（提供 `whisper-cli`，需支持 `--vad`，建议 1.9 及以上）
+- whisper 语音模型 `ggml-large-v3-turbo`（约 1.6GB）
+- VAD 语音检测模型 `ggml-silero-v5.1.2`（约 0.9MB，用于跳过无对白片段、抑制循环幻觉）
 - 翻译后端二选一：
   - **本地**：Ollama + 翻译模型
   - **在线**：任意 OpenAI 兼容 `/chat/completions` 接口 + API Key（无需 Ollama）
@@ -53,11 +60,15 @@ brew install --cask ollama
 open -a Ollama
 ollama pull qwen3:14b
 
-# 下载 whisper 语音模型（国内建议用 hf-mirror）
+# 下载 whisper 语音模型与 VAD 模型（国内建议用 hf-mirror）
 mkdir -p ~/.cache/whisper
 curl -L -o ~/.cache/whisper/ggml-large-v3-turbo.bin \
   https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+curl -L -o ~/.cache/whisper/ggml-silero-v5.1.2.bin \
+  https://hf-mirror.com/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
 ```
+
+> 两个模型缺失时，命令行脚本首次运行也会自动下载；GUI 版把 `ggml-silero-v5.1.2.bin` 列为必需环境项。
 
 模型体积：`ggml-large-v3-turbo` 约 1.6GB，`qwen3:14b` 约 9GB。选在线 API 时不需要本地大模型，只需 1.6GB 语音模型。
 
@@ -89,7 +100,7 @@ LLM_MODEL=deepseek-chat \
 
 [Gitee Releases](https://gitee.com/a2012swjj/subtitle-studio/releases) 提供编译好的 App：
 
-- 直接下载（v1.1.0）：[Gitee](https://gitee.com/a2012swjj/subtitle-studio/releases/download/v1.1.0/SubtitleStudio-1.1.0-macos-arm64.zip) · [GitHub](https://github.com/a2012s/subtitle-studio/releases/download/v1.1.0/SubtitleStudio-1.1.0-macos-arm64.zip)
+- 直接下载（v1.2.0）：[Gitee](https://gitee.com/a2012swjj/subtitle-studio/releases/download/v1.2.0/SubtitleStudio-1.2.0-macos-arm64.zip) · [GitHub](https://github.com/a2012s/subtitle-studio/releases/download/v1.2.0/SubtitleStudio-1.2.0-macos-arm64.zip)
 - 适用：**Apple Silicon（M 系列）+ macOS 14 及以上**
 - Intel Mac 请下载源码后用命令行脚本，GUI 版当前只编译 arm64
 
@@ -125,7 +136,16 @@ open "字幕工坊.app"
 1. 打开「字幕工坊」
 2. 等待顶部环境检查显示“环境就绪”
 3. 把视频文件拖进窗口，或点击“选择文件”
-4. 生成完成后，字幕保存在视频同目录：`电影名.zh.srt`
+4. 运行日志区会实时滚动：语音识别阶段显示带时间轴的原文片段；翻译阶段按批显示对照结果：
+
+   ```text
+   译文 1-30/47
+   #1 原文：本日は結婚して3年になるんですよ…
+   #1 中文：我们结婚3年了…
+   ```
+
+5. 日志支持直接选中复制，也可点右上角「复制日志」一键复制全部，或右键某一行单独复制
+6. 生成完成后，字幕保存在视频同目录：`电影名.zh.srt`
 
 播放器兼容性：
 
@@ -143,6 +163,7 @@ open "字幕工坊.app"
 ```bash
 SUB_LANG=ja              # ja / ko / auto
 SUB_BATCH=30             # 每批翻译的字幕条数
+SUB_DEDUPE_MIN=4         # 连续重复>=N 条相同字幕合并为 1 条；0 关闭
 
 # 本地 Ollama 后端
 TRANSLATE_BACKEND=ollama
